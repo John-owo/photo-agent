@@ -9,11 +9,12 @@
 
 ## 相依條件
 
-| 項目                   | 需要的版本                                                                                                 | 狀態                           |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| lightroom-mcp 遮罩寫入 | `feat/set-develop-masks`（[John-owo/lightroom-mcp#15](https://github.com/John-owo/lightroom-mcp/pull/15)） | 尚未合併                       |
-| lightroom-mcp 遮罩讀回 | `feat/mask-readback`（疊在 #15 之上的 PR）                                                                 | 尚未合併                       |
-| Lightroom 外掛         | 上述分支的 `plugin/LightroomMCP.lrplugin` 需安裝到 Lightroom                                               | 需手動安裝並重新啟動 Lightroom |
+| 項目                   | 需要的版本                                                                                                   | 狀態                           |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------ |
+| lightroom-mcp 遮罩寫入 | `feat/set-develop-masks`（[John-owo/lightroom-mcp#15](https://github.com/John-owo/lightroom-mcp/pull/15)）   | 已合併（2026-11-26）           |
+| lightroom-mcp 遮罩讀回 | `feat/mask-readback`（[John-owo/lightroom-mcp#16](https://github.com/John-owo/lightroom-mcp/pull/16)）       | 已合併（2026-11-26）           |
+| lightroom-mcp 副本改名 | `feat/virtual-copy-rename`（[John-owo/lightroom-mcp#17](https://github.com/John-owo/lightroom-mcp/pull/17)） | 已合併（2026-11-27）           |
+| Lightroom 外掛         | lightroom-mcp main 的 `plugin/LightroomMCP.lrplugin` 需安裝到 Lightroom                                      | 需手動安裝並重新啟動 Lightroom |
 
 後端能力是在 handshake 時偵測的，不靠設定：
 

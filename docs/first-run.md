@@ -50,7 +50,7 @@ one live Lightroom single-photo run and controlled interruption recovery on
 recorded environment and case. It is not certification of another installation,
 batch culling, representative propagation, or evaluator/human agreement.
 
-For real editing, follow the [README](../README.md), explicitly configure and
+For real editing, follow the [README](../README.en.md), explicitly configure and
 check the Lightroom MCP backend, and use a non-critical test photo. Automated
 Develop changes target an identity-verified Workflow Copy, not the Master.
 
