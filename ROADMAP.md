@@ -1009,8 +1009,8 @@ Channels: GitHub README GIFs, Reddit, Hacker News, X, Threads, YouTube, photogra
 ## 23. Repository Quality Goals
 
 ```text
-README.md
-README.zh-TW.md
+README.md      ← Traditional Chinese (default)
+README.en.md   ← English
 LICENSE
 NOTICE.md / THIRD_PARTY.md   ← new, per Section 3
 CONTRIBUTING.md

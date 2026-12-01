@@ -13,8 +13,13 @@
   consecutive-failure circuit breaker, and a Traditional Chinese morning
   report.
 - Add an optional Claude API provider and evaluator.
-- Requires lightroom-mcp PR #15 and the stacked mask-readback PR for masks;
-  live Lightroom end-to-end verification is still pending.
+- Masks and copy renaming use lightroom-mcp main (PRs 15–17, merged
+  2026-11-26–27). A 3-photo live Lightroom batch passed on 2026-11-27; a full
+  overnight run on a large shoot is still unverified.
+- Pair RAW files with camera JPEGs across nearby folders, filter `batch` by
+  pick/rating, rename new copies to v1/v2, and apply Nikon recipe profiles.
+- Make Traditional Chinese the default README (`README.md`); English moves to
+  `README.en.md`.
 
 ## 0.3.0-alpha.0 - 2026-08-13
 

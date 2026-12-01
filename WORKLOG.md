@@ -2105,3 +2105,11 @@ Cloud-analyzer checkpoint:
   The unpaired RAWs have no camera JPEG of that name.
 - Tests: 3 new cases in `tests/milestones.test.ts`; 6 files / 105 tests,
   check, lint, build passed. No Lightroom batch rerun after this change.
+
+## 2026-12-01 Traditional Chinese default README and current status (Claude Code)
+
+- Worktree `photo-agent-readme-zh-20261201`, branch `docs/readme-zh-default-20261201` from origin/main 7d5c968.
+- `README.zh-TW.md` became `README.md` (default GitHub page); the English README moved to `README.en.md`. Both start with a language switch; docs/first-run.md, ROADMAP.md and CHANGELOG.md links updated.
+- Status rewritten in both languages as a table of recorded live Lightroom runs: T09 single photo with render PASS (2026-08-30); `batch --limit 3` on DSC_8446–8448 (2026-11-27, evaluator ACCEPTED, two fixes); a 114-photo, 9-series travel set edited by Claude Code driving lightroom-mcp directly on verified Workflow Copies (2026-11-28/29; final 85-photo readback 0 mismatches, Masters unchanged, one REVIEW_REQUIRED caused by an ad-hoc script sending negative values as strings). That set has no recorded human render PASS and did not use the `batch` command; the README says so.
+- Added masks, overnight batch, Claude API provider/evaluator, RAW/JPEG pairing, pick/rating filters, copy names and Nikon recipe profiles to the feature summary and flags. Replaced the "lightroom-mcp PR #15 not merged" notes with links to merged lightroom-mcp#15–#17 in the READMEs and both masks guides.
+- Checks: prettier --check (end-of-line auto) on the changed Markdown PASS; relative links and TOC anchors in both READMEs and the edited docs PASS (0 broken); git diff --check PASS; files stay UTF-8 with CRLF. Docs only: no code, tests or Lightroom/catalog actions.

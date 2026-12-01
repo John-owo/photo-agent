@@ -21,7 +21,11 @@ The full guide is in Traditional Chinese: [masks-and-overnight.zh-TW.md](masks-a
   (unattended).
 - Capability detection: mask write from the `set_develop_settings` input
   schema; mask readback from the `io.github.john-owo.lightroom-mcp/mask-readback`
-  tool `_meta` (lightroom-mcp PR #15 plus the stacked readback PR).
+  tool `_meta`. Both are on lightroom-mcp main
+  ([lightroom-mcp#15](https://github.com/John-owo/lightroom-mcp/pull/15) and
+  [#16](https://github.com/John-owo/lightroom-mcp/pull/16), merged 2026-11-26);
+  copy renaming uses `rename_virtual_copy`
+  ([#17](https://github.com/John-owo/lightroom-mcp/pull/17), merged 2026-11-27).
 
 ## Overnight batch (agent-driven)
 
@@ -38,4 +42,6 @@ Optional API path: `--provider claude --evaluator claude --allow-cloud-preview`
 `--web-references`) or the existing OpenAI provider.
 
 Brush and AI masks are out of scope; see the investigation notes in the
-Traditional Chinese guide. Live Lightroom end-to-end verification is pending.
+Traditional Chinese guide. A 3-photo live Lightroom batch passed on 2026-11-27
+(see [WORKLOG](../WORKLOG.md)); a full overnight run on a large shoot is still
+unverified.

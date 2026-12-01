@@ -1,116 +1,126 @@
 # photo-agent
 
-繁體中文文件：[README.zh-TW.md](README.zh-TW.md)。
+繁體中文 | [English](README.en.md)
 
-Turn `RAW + preview` into a traceable `analyze → plan → apply → render` workflow while keeping source files and Lightroom Masters outside the mutation path.
+讓 AI agent 幫你修 RAW，但不讓它弄壞照片庫。photo-agent 把照片轉成可追蹤的
+`analyze → plan → apply → render` 工作流程；所有自動調整只寫在驗證過身分的
+Lightroom 虛擬複本上，來源檔與 Master 不動。
 
 ## TL;DR
 
-`photo-agent` is a backend-agnostic AI photography workflow agent that turns one
-explicit RAW/preview pair into a traceable `analyze → plan → apply → render`
-session. It owns the workflow plus its safety and recovery boundaries;
-`lightroom-mcp-john` is the external Lightroom MCP backend used to apply edits
-and read back/render state, not the definition of the whole agent. The current
-`0.3` alpha adds bounded closed-loop editing, shoot indexing, culling and
-lighting review, representative orchestration, and guarded propagation on top
-of the recoverable v0.1 workflow.
+`photo-agent` 是與後端無關的 AI 攝影工作流程代理。它負責工作流程以及安全、恢復
+邊界；Lightroom 透過外部的 [`lightroom-mcp`](https://github.com/John-owo/lightroom-mcp)
+當作其中一個 backend，用來套用調整、讀回與輸出 render，不是定義整個 agent 的核心。
+目前版本 `0.3.0-alpha.0` 在可恢復的單張流程上，已加入：
 
-The current release is `0.3.0-alpha.0`. The [T09 evidence pack](docs/acceptance/t09-clean-clone-and-live-evidence.md)
-records one live Lightroom single-photo edit, read-back/render, controlled
-interruption recovery, and human `render PASS` on 2026-08-30. This evidence is
-scoped to that recorded case. Subjective batch culling, representative edits and
-propagation, and evaluator-to-human agreement still need acceptance.
+- 有上限的 closed-loop 編修：套用 → render → 評估 → 小步微調。
+- 整場索引、選片與光線 review、代表照片編排，以及受保護的 propagation。
+- 幾何局部遮罩（放射狀、線性漸層）：寫入前先讀回既有遮罩再合併。
+- 過夜批次 `batch`：由 Claude Code 或 Codex 在本機看圖判斷，早上看晨間報告。
+- RAW 與相機 JPG 跨資料夾配對、只修留用或高星等照片、副本命名 v1／v2、尼康配方描述檔。
 
-**New here? [Try the synthetic example](docs/first-run.md)** without Lightroom,
-an API key, or your own photos, then share a reproducible issue or workflow question.
+實機執行紀錄見[目前狀態](#目前狀態)。這仍是 alpha：第一次請先跑合成範例，或使用不重要的照片。
 
-## Contents
+**第一次使用？先看[合成範例與常見問題（英文）](docs/first-run.md)**，不需要 Lightroom、API key 或自己的照片，就能觀察工作流程及中斷恢復。
 
-- [Feature overview](#feature-overview)
-- [Architecture and repository boundary](#architecture-and-repository-boundary)
-- [Glossary](#glossary)
-- [Status](#status-v03-alpha-030-alpha0-package-version)
-- [Quick start](#quick-start)
-- [Platform and requirements](#platform-and-requirements)
-- [Safety guarantees](#safety-guarantees)
-- [CLI flags](#cli-flags)
-- [Editing and shoot commands](#editing-and-shoot-commands)
-- [Codex-local run](#codex-local-run-default)
-- [Local masks and overnight batches](#local-masks-and-overnight-batches)
-- [Recover an interrupted session](#recover-an-interrupted-session)
+## 目錄
+
+- [功能總覽](#功能總覽)
+- [架構與 repository 邊界](#架構與-repository-邊界)
+- [名詞對照](#名詞對照)
+- [目前狀態](#目前狀態)
+- [快速開始](#快速開始)
+- [平台與環境需求](#平台與環境需求)
+- [安全保證](#安全保證)
+- [CLI 旗標](#cli-旗標)
+- [編修與整場指令](#編修與整場指令)
+- [Codex 本機流程](#codex-本機流程預設)
+- [局部遮罩與過夜批次](#局部遮罩與過夜批次)
+- [恢復中斷的 session](#恢復中斷的-session)
 - [XMP fallback](#xmp-fallback)
-- [References](#references)
+- [參考連結](#參考連結)
 
-## Feature overview
+## 功能總覽
 
-| Area                 | What it does                                                                                      |
-| -------------------- | ------------------------------------------------------------------------------------------------- |
-| Durable sessions     | Saves plans, operations, checkpoints, read-back, renders, and recovery evidence                   |
-| Provider choice      | Uses a local Codex handoff by default, with mock and explicit OpenAI paths                        |
-| Backend choice       | Runs against a deterministic mock backend or a capability-checked Lightroom MCP backend           |
-| Closed-loop editing  | Applies bounded edits, renders, evaluates, and stops at configured iteration limits               |
-| Shoot workflow       | Indexes RAW/preview pairs, records culling and lighting review, and groups representative photos  |
-| Workflow Copy safety | Keeps Master Develop state unchanged and targets one verified Lightroom Virtual Copy              |
-| Recovery             | Reads backend state after interruption and stops at `REVIEW_REQUIRED` instead of retrying blindly |
-| XMP fallback         | Creates a new sidecar for supported global settings and refuses existing destinations             |
+| 功能               | 作用                                                                                  |
+| ------------------ | ------------------------------------------------------------------------------------- |
+| 可恢復 session     | 保存 plan、operation、checkpoint、讀回結果、render 與 recovery 證據                   |
+| Provider 選擇      | 預設建立本機交接給 Codex／Claude Code，也支援 mock，以及明確選用的 OpenAI、Claude API |
+| Backend 選擇       | 可使用 deterministic mock，或先做 capability handshake 的 Lightroom MCP               |
+| Closed-loop 編修   | 小步套用、render、評估，並以最大迭代次數限制流程                                      |
+| 整場工作流程       | 建立 RAW／預覽配對索引、記錄選片與光線 review、安排代表照片                           |
+| 局部遮罩           | 放射狀與線性漸層遮罩；保留使用者原有遮罩，後端做不到時降級為全域調整                  |
+| 過夜批次           | `batch` 逐張建立 session，agent 看圖判斷，可中斷續跑，最後輸出晨間報告                |
+| 整場前處理         | RAW／相機 JPG 跨資料夾配對、留用與星等篩選、副本命名、尼康配方描述檔                  |
+| Workflow Copy 安全 | Master Develop 狀態保持不動，只操作一份驗證過的 Virtual Copy                          |
+| 中斷恢復           | 讀回 backend 狀態；證據不足時停在 `REVIEW_REQUIRED`，不盲目重試                       |
+| XMP fallback       | 對支援的全域設定建立新 sidecar，目的檔已存在就拒絕寫入                                |
 
-## Architecture and repository boundary
+## 架構與 repository 邊界
 
 ```text
-RAW + preview
+RAW + 預覽圖
       │
       ▼
 ┌──────────────────────────────────────────────────────────┐
 │ photo-agent                                              │
-│ session state · safety/recovery · analyze → plan         │
-│                         │                                │
-│                    apply → render → read-back/evaluate   │
+│ session 狀態 · 安全／恢復 · analyze → plan              │
+│                          │                               │
+│                     apply → render → 讀回／評估           │
 └───────────────┬──────────────────────────┬───────────────┘
                 │ provider                 │ backend
                 ▼                          ▼
-      Codex / mock / OpenAI       mock / lightroom-mcp
+  Codex・Claude Code / mock /     mock / lightroom-mcp
+     OpenAI / Claude API
                                              │
                                              ▼
                                   Lightroom catalog / Develop
 ```
 
-### Relationship to `lightroom-mcp`
+### 與 `lightroom-mcp` 的關係
 
-| Repository                                                            | Owns                                                                                                                                   | Does not own                                                                          |
-| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| [`John-owo/photo-agent`](https://github.com/John-owo/photo-agent)     | Workflow state, safety/recovery policy, semantic plans, closed-loop evaluation, culling, clustering, and shoot orchestration.          | Lightroom catalog transport or the Lightroom Classic plug-in.                         |
-| [`John-owo/lightroom-mcp`](https://github.com/John-owo/lightroom-mcp) | The standalone MCP server and Lightroom Classic Lua plug-in: catalog reads/writes, develop settings, checkpoints, and renders/exports. | PhotoAgent's iteration policy, culling decisions, scene grouping, or batch job state. |
+| Repository                                                            | 負責                                                                                                                | 不負責                                                     |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| [`John-owo/photo-agent`](https://github.com/John-owo/photo-agent)     | 工作流程狀態、安全／恢復政策、語意調色計畫、closed-loop 評估、選片、分群與整場拍攝編排。                            | Lightroom catalog 傳輸與 Lightroom Classic 外掛。          |
+| [`John-owo/lightroom-mcp`](https://github.com/John-owo/lightroom-mcp) | 可獨立使用的 MCP server 與 Lightroom Classic Lua 外掛：catalog 讀寫、Develop settings、checkpoint、render／export。 | PhotoAgent 的迭代政策、選片判斷、場景分群或批次 job 狀態。 |
 
-PhotoAgent was extracted from the earlier combined Lightroom fork during v0.1.
-The dependency is one-way: PhotoAgent may use Lightroom MCP as one backend;
-Lightroom MCP remains independently usable by any MCP client and does not depend
-on PhotoAgent. The bundled `raw-photo-lightroom-preset` in the older fork is
-historical workflow guidance; new workflow-engine development belongs here.
+v0.1 工作把 PhotoAgent 從原本合併在 Lightroom fork 的流程程式抽成獨立
+repository。依賴是單向的：PhotoAgent 可以把 Lightroom MCP 當成其中一個
+backend；Lightroom MCP 可由任何 MCP client 獨立使用，不依賴 PhotoAgent。舊 fork
+內的 `raw-photo-lightroom-preset` 是歷史工作流程指引；新的 workflow engine
+功能在本 repository 開發。
 
-## Glossary
+## 名詞對照
 
-| Term                 | Meaning                                                                                                |
-| -------------------- | ------------------------------------------------------------------------------------------------------ |
-| Closed-loop editing  | Read back or render each edit and evaluate the result before planning another iteration                |
-| Workflow Copy        | The identity-verified Lightroom Virtual Copy that receives automated edits; the Master stays unchanged |
-| `REVIEW_REQUIRED`    | A fail-closed session state that asks for human review when evidence is missing or contradictory       |
-| Capability handshake | A preflight that checks backend version, tools, trust boundary, and operation semantics                |
-| Provider             | The component that analyzes a preview and proposes edit intent: Codex, mock, or OpenAI                 |
-| Backend              | The component that executes or simulates edits: Lightroom MCP or mock                                  |
-| Checkpoint           | Versioned recovery evidence captured before a Develop mutation; it is not Lightroom undo               |
+| 名詞                 | 白話解釋                                                                       |
+| -------------------- | ------------------------------------------------------------------------------ |
+| closed-loop editing  | 每次調整後都讀回或 render，再依結果決定下一輪，不假設指令已成功                |
+| Workflow Copy        | 自動流程實際編修的一份 Lightroom Virtual Copy；Master 保持不動                 |
+| `REVIEW_REQUIRED`    | 證據不足或互相矛盾時停止自動化，交給人檢查                                     |
+| capability handshake | 操作前核對 backend 版本、工具、信任邊界與 operation semantics                  |
+| provider             | 負責看預覽並提出調色意圖的元件：Codex／Claude Code、mock、OpenAI 或 Claude API |
+| backend              | 實際執行或模擬編修的元件：Lightroom MCP 或 mock                                |
+| checkpoint           | Develop mutation 前保存的版本化恢復證據；它不是 Lightroom undo                 |
 
-## Status: v0.3 alpha (`0.3.0-alpha.0` package version)
+## 目前狀態
 
-> **Alpha/testing only.** The recorded T09 single-photo case includes live
-> Lightroom editing and human acceptance; it does not validate all v0.3 workflows
-> or a new installation. Batch culling, live representative propagation, and
-> evaluator-to-human agreement remain unverified. Start with the synthetic mock
-> example, then a non-critical test photo after checking your own environment.
+> **Alpha／僅供測試。** package version 為 `0.3.0-alpha.0`。自動化測試使用 mock
+> backend 與記憶體內 fake MCP server；下表是目前有紀錄的實機 Lightroom 執行，
+> 每一筆只代表該次的環境與照片，不代表所有流程或其他環境都已通過驗證。
 
-## Quick start
+| 日期           | 範圍                          | 結果                                                                                                                                                                                                                                                                                                                  |
+| -------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-08-30     | 單張（T09）                   | 實際編修、讀回與輸出、受控中斷恢復，使用者 `render PASS`。見 [T09 驗收紀錄](docs/acceptance/t09-clean-clone-and-live-evidence.md)。                                                                                                                                                                                   |
+| 2026-11-27     | `batch --limit 3`（3 張 NEF） | 遮罩寫入與讀回、副本改名 v1／v2、尼康配方預設、agent 評估交接都跑通，3 張由評估流程判為 `ACCEPTED`；過程中找到並修正兩個問題，見 [WORKLOG](WORKLOG.md)。                                                                                                                                                              |
+| 2026-11-28～29 | 旅行照片，114 張、9 個系列    | 由 Claude Code 依本專案的安全規則，直接透過 lightroom-mcp 操作（不是 `batch` 指令）。每張都先建立並驗證 Workflow Copy；最後一輪 85 張全量讀回 0 筆不符，所有 Master 與修改前快照一致。中途一次讀回不符被判為 `REVIEW_REQUIRED` 並停止重試，查出是臨時腳本把負數寫成字串，修正後重新套用。尚未記錄正式 `render PASS`。 |
 
-The shortest safe path uses the mock provider and backend. It does not contact
-OpenAI or Lightroom:
+仍待驗收：`batch` 指令在大量照片上的完整過夜執行、主觀選片品質、AI 評估與人工
+判斷的一致性，以及非 Windows 環境。先跑合成範例，確認自己的環境後，再使用不重要的
+照片測試。
+
+## 快速開始
+
+最短且安全的路徑使用 mock provider 與 backend，不會連線 OpenAI 或 Lightroom：
 
 ```powershell
 git clone https://github.com/John-owo/photo-agent.git
@@ -124,67 +134,45 @@ node dist\src\cli.js edit-one `
   --provider mock
 ```
 
-Use an explicitly paired RAW and JPEG that you are allowed to process. The
-command creates session artifacts only; add `--apply` when you want the mock
-backend to exercise the apply path. See [`examples/README.md`](examples/README.md)
-for the bundled fixture commands.
+請使用你有權處理、而且已確認配對的 RAW 與 JPEG。這個指令只建立 session artifacts；若要讓 mock backend 走完 apply 路徑，再加上 `--apply`。repository 內建 fixture 指令放在 [`examples/README.md`](examples/README.md)。
 
-## Platform and requirements
+## 平台與環境需求
 
-| Item              | Requirement                         | Notes                                                                         |
-| ----------------- | ----------------------------------- | ----------------------------------------------------------------------------- |
-| Node.js           | 24+                                 | Matches `package.json` and CI                                                 |
-| Package manager   | npm                                 | Windows examples use `npm.cmd`                                                |
-| Operating system  | Windows is the verified alpha setup | CLI/mock may work elsewhere; Lightroom integration elsewhere is unverified    |
-| Lightroom Classic | Optional                            | Required only for `--backend lightroom`; test with a non-critical photo first |
-| OpenAI API key    | Optional                            | Used only after selecting an OpenAI path and allowing cloud preview transfer  |
+| 項目                      | 要求                          | 備註                                                              |
+| ------------------------- | ----------------------------- | ----------------------------------------------------------------- |
+| Node.js                   | 24 以上                       | 與 `package.json`、CI 一致                                        |
+| Package manager           | npm                           | Windows 範例使用 `npm.cmd`                                        |
+| 作業系統                  | 已驗證的 alpha 環境是 Windows | CLI／mock 可能可在其他平台執行；其他平台的 Lightroom 整合未驗證   |
+| Lightroom Classic         | 選用                          | 只有 `--backend lightroom` 需要；第一次請用非關鍵照片             |
+| OpenAI／Anthropic API key | 選用                          | 只有明確選取 OpenAI 或 Claude API 路徑並允許 cloud preview 才需要 |
 
-All command examples below are written for Windows PowerShell. `npm.cmd`,
-backslash paths, PowerShell environment-variable syntax, and backtick line
-continuations are intentional. The Node.js CLI is not deliberately Windows-only,
-but non-Windows Lightroom integration has not been validated for this alpha, so
-Windows + PowerShell is the supported setup. For CLI/mock use on another
-platform, replace `npm.cmd` with `npm`, adapt environment-variable syntax and
-path separators, and set `PHOTO_AGENT_LIGHTROOM_MCP_ENTRY` to a
-platform-appropriate executable; treat Lightroom use there as unvalidated.
+以下所有指令範例均以 Windows PowerShell 撰寫；`npm.cmd`、反斜線路徑、PowerShell 環境變數語法，以及以反引號換行都是刻意採用的寫法。Node.js CLI 本身沒有刻意限制為 Windows，但本 alpha 尚未驗證非 Windows 的 Lightroom 整合，因此目前以 Windows + PowerShell 為支援設定。若只在其他平台執行 CLI／Mock，可將 `npm.cmd` 改為 `npm`、改用該平台的環境變數語法與路徑分隔符，並將 `PHOTO_AGENT_LIGHTROOM_MCP_ENTRY` 設為對應平台的 executable；其他平台的 Lightroom 使用仍視為未驗證。
 
-## Safety guarantees
+## 安全保證
 
-- Never delete, rename, or overwrite any source photo, RAW file, sidecar,
-  preview, or export file.
-- RAW files and EXIF/GPS metadata are never uploaded. Cloud preview transfer is
-  disabled unless `--allow-cloud-preview` is explicitly supplied, and only the
-  locally sanitized preview is eligible for transfer.
-- The default `--provider codex` path creates a local handoff and does not call
-  a visual-model API. The OpenAI provider remains an explicit opt-in path.
-- Never blindly retry a Lightroom mutation after a timeout. Read back backend
-  state first; if reconciliation is uncertain, stop at `REVIEW_REQUIRED`.
-- After an interruption, `recover` only reads back state and reconciles the
-  session; it never retries a mutation automatically. It targets the persisted
-  Workflow Copy catalog identity when one is known, writes a new immutable
-  recovery report for each attempt, and retains operation and Checkpoint
-  evidence for review.
-- A single-photo apply reads and verifies the Master first, then lazily creates
-  one session-marked Workflow Copy only when apply is approved and the plan has
-  an executable adjustment. Checkpoints, Develop mutation, read-back, and render
-  target only the verified Copy. Dry runs and no-op plans create no Copy;
-  Virtual Copy input or uncertain identity stops at `REVIEW_REQUIRED`.
-- Before any backend read, checkpoint, mutation, or render on an apply/recover/
-  propagation path, PhotoAgent performs a versioned MCP capability handshake.
-  It derives the server version, advertised tools, trust boundary, and
-  operation-semantics metadata from the connected server; incompatible majors,
-  unexpected identity/trust, malformed manifests, and unsupported required
-  operations fail closed. Automated coverage uses Mock and an in-memory fake
-  MCP server; live Lightroom handshake acceptance remains unverified.
-- XMP fallback writes a new sidecar and refuses to overwrite an existing
-  sidecar or source file.
-- `lightroom-mcp-john` is an external backend checkout; a photo workflow does
-  not modify that checkout. Use a non-critical test photo for real Lightroom
-  runs.
+- 絕不刪除、重新命名或覆寫任何來源照片、RAW、sidecar、預覽圖或匯出檔。
+- RAW 檔案與 EXIF/GPS metadata 絕不上傳。除非明確提供 `--allow-cloud-preview`，否則不會傳送雲端預覽；即使允許，也只有本機清理過的預覽圖可傳送。
+- 預設的 `--provider codex` 路徑只建立本機交接資料，不會呼叫視覺模型 API；OpenAI 與 Claude API provider 都必須明確選取才會啟用。
+- 局部遮罩只寫在 Workflow Copy 上。寫入前先讀回並保留使用者自己的遮罩，寫入前後的遮罩集合都會存檔，可用 `restore-masks` 還原；讀不回或遇到筆刷、AI 遮罩時改為只做全域調整。
+- Lightroom mutation 發生 timeout 後絕不盲目重試；會先讀回 backend 狀態，若無法確定是否已套用，就停在 `REVIEW_REQUIRED`。
+- 中斷後使用 `recover` 只會讀回狀態並 reconcile session，不會自動重試 mutation。
+  已知 Workflow Copy 身分時會鎖定記錄的 catalog ID／UUID；每次 recovery 另存一份
+  report，保留原有 operation 與 Checkpoint 證據。
+- 單張 apply 會先唯讀並驗證 Master；只有明確允許 apply 且計畫含可執行調整時，
+  才建立一份帶 session 標記的 Workflow Copy。checkpoint、Develop mutation、讀回與
+  render 只會指向已驗證的 Copy。dry-run／no-op 不會建立 Copy；輸入已是 Virtual
+  Copy 或身分不確定時會停在 `REVIEW_REQUIRED`。
+- 在 apply／recover／propagation 路徑進行任何 backend 讀取、checkpoint、mutation
+  或 render 前，PhotoAgent 會先執行有版本的 MCP capability handshake。它從連線的
+  server 真實取得版本、工具、信任邊界與 operation-semantics metadata；major 不相容、
+  identity／trust 不符、manifest 格式錯誤或該路徑缺少必要 operation 時會 fail closed。
+  自動化測試使用 Mock 與記憶體內 fake MCP server；真實 Lightroom 的 handshake 驗收仍未驗證。
+- XMP fallback 只會建立新的 sidecar，並拒絕覆寫既有 sidecar 或來源檔案。
+- `lightroom-mcp-john` 是外部 backend checkout；照片工作流程不會修改該 checkout。實際執行 Lightroom 時仍應使用非關鍵測試照片。
 
-## Install and verify
+## 安裝與驗證
 
-Requires Node.js 24+.
+需要 Node.js 24 以上：
 
 ```powershell
 npm.cmd ci
@@ -195,58 +183,60 @@ npm.cmd run build
 npm.cmd run example
 ```
 
-`npm.cmd run example` is the clean-clone smoke path. It generates synthetic
-RAW/preview fixtures in a per-run scratch directory under `_agent_workspace`,
-runs the documented single-photo workflow with the mock provider/backend,
-recovers a simulated interrupted session, verifies an `ACCEPTED` result,
-readable render, and recovery artifact, checks that both source fixtures remain
-byte-identical, and retains the per-run directory for inspection. Hosted CI supplies its
-ephemeral runner directory through `PHOTO_AGENT_EXAMPLE_ROOT`.
+`npm.cmd run example` 是 clean clone 的 smoke 測試：它會在本工作區
+`_agent_workspace` 底下的 per-run scratch 目錄建立合成 RAW／預覽圖，使用 mock
+provider/backend 執行文件中記載的單張流程，恢復一個模擬中斷的 session，確認結果為
+`ACCEPTED`、render 與 recovery report 都存在，驗證兩個來源 fixture 仍逐 byte 相同，
+最後保留該次執行目錄供檢查。Hosted CI 會透過 `PHOTO_AGENT_EXAMPLE_ROOT` 提供 ephemeral
+runner 目錄作為 CI 專用等價路徑。
 
-## Environment variables
+## 環境變數
 
-These four variables are the values documented by `.env.example`:
+前四個變數也列在 `.env.example`：
 
-| Variable                          | Purpose                                                                                                            | Default                                            |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------- |
-| `OPENAI_API_KEY`                  | Credential for an explicitly selected OpenAI provider, evaluator, or shoot analyzer when cloud preview is allowed. | Unset (empty)                                      |
-| `PHOTO_AGENT_OPENAI_MODEL`        | Model name used by OpenAI analysis and evaluation paths.                                                           | `gpt-5.6-terra`                                    |
-| `PHOTO_AGENT_LIGHTROOM_MCP_ENTRY` | Executable entry for the local `lightroom-mcp-john` MCP server.                                                    | `D:\photo\lightroom-mcp-john\server\dist\index.js` |
-| `PHOTO_AGENT_SESSION_ROOT`        | Root directory for generated session state and renders.                                                            | `.photo-agent\sessions`                            |
-| `PHOTO_AGENT_BATCH_ROOT`          | Root directory for `batch` runs (worklist, morning report, per-photo sessions).                                    | `.photo-agent\batches`                             |
-| `PHOTO_AGENT_CLAUDE_MODEL`        | Model for the optional Claude API provider/evaluator (credentials come from the Anthropic SDK defaults).           | `claude-opus-5-5`                                  |
+| 變數                              | 用途                                                                                       | 預設值                                             |
+| --------------------------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------- |
+| `OPENAI_API_KEY`                  | 明確選用 OpenAI provider、evaluator 或 shoot analyzer，且允許雲端預覽時使用的 credential。 | 未設定（空值）                                     |
+| `PHOTO_AGENT_OPENAI_MODEL`        | OpenAI 分析與評估路徑使用的模型名稱。                                                      | `gpt-5.6-terra`                                    |
+| `PHOTO_AGENT_LIGHTROOM_MCP_ENTRY` | 本機 `lightroom-mcp-john` MCP server 的 executable entry。                                 | `D:\photo\lightroom-mcp-john\server\dist\index.js` |
+| `PHOTO_AGENT_SESSION_ROOT`        | 產生 session 狀態與 render 的根目錄。                                                      | `.photo-agent\sessions`                            |
+| `PHOTO_AGENT_BATCH_ROOT`          | `batch` 的根目錄（worklist、晨間報告、每張照片的 session）。                               | `.photo-agent\batches`                             |
+| `PHOTO_AGENT_CLAUDE_MODEL`        | 選用的 Claude API provider／evaluator 使用的模型（認證走 Anthropic SDK 預設來源）。        | `claude-opus-5-5`                                  |
 
-## CLI flags
+## CLI 旗標
 
-| Flag                             | Purpose                                                        | Notes                                                |
-| -------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------- |
-| `--backend mock\|lightroom`      | Selects where edits run                                        | Defaults to `mock`                                   |
-| `--provider codex\|mock\|openai` | Selects who proposes edit intent                               | Defaults to local `codex`; OpenAI is explicit opt-in |
-| `--evaluator none\|mock\|openai` | Selects the closed-loop evaluator                              | OpenAI also requires `--allow-cloud-preview`         |
-| `--allow-cloud-preview`          | Allows a sanitized session JPEG to reach a selected cloud path | Never sends RAW or EXIF/GPS metadata                 |
-| `--apply`                        | Allows the selected backend to execute the validated plan      | Omit for planning/dry-run behavior                   |
-| `--max-iterations 1-10`          | Bounds closed-loop iterations                                  | Used by edit/resume flows                            |
-| `--analysis-file <JSON>`         | Supplies schema-validated culling and lighting decisions       | Mutually exclusive with `--analyzer openai`          |
-| `--analyzer openai`              | Uses the opt-in cloud shoot analyzer                           | Requires `--allow-cloud-preview`                     |
-| `--evaluator handoff`            | Pauses after each render for an agent-written evaluation       | Resume with `continue` or `batch --resume`           |
-| `--mode interactive\|unattended` | Mask policy: hold subjective masks or apply them (capped)      | `batch` defaults to `unattended`                     |
-| `--approve-masks <ids\|all>`     | Approves held subjective masks                                 | Interactive mode only                                |
-| `--allow-mask-replace`           | Writes masks when existing masks cannot be read back           | Workflow Copy only; implied by `unattended`          |
+| Flag                                     | 作用                                         | 備註                                            |
+| ---------------------------------------- | -------------------------------------------- | ----------------------------------------------- |
+| `--backend mock\|lightroom`              | 選擇實際執行編修的目標                       | 預設為 `mock`                                   |
+| `--provider codex\|mock\|openai\|claude` | 選擇提出調色意圖的元件                       | 預設為本機 `codex`；OpenAI、Claude 必須明確選用 |
+| `--evaluator none\|mock\|openai\|claude` | 選擇 closed-loop evaluator                   | 雲端 evaluator 也需要 `--allow-cloud-preview`   |
+| `--allow-cloud-preview`                  | 允許選定的雲端路徑接收已清理的 session JPEG  | 不傳 RAW 或 EXIF/GPS metadata                   |
+| `--apply`                                | 允許 backend 執行通過驗證的 plan             | 不加時只做規劃／dry run                         |
+| `--max-iterations 1-10`                  | 限制 closed-loop 最大迭代次數                | 用於 edit／resume 流程                          |
+| `--analysis-file <JSON>`                 | 提供通過 schema 驗證的選片與光線決策         | 不能和 `--analyzer openai` 同時使用             |
+| `--analyzer openai`                      | 使用選擇性的雲端 shoot analyzer              | 需要 `--allow-cloud-preview`                    |
+| `--evaluator handoff`                    | 每次渲染後暫停，等 agent 寫評估 JSON         | 用 `continue` 或 `batch --resume` 接續          |
+| `--mode interactive\|unattended`         | 遮罩策略：擱置主觀遮罩，或照樣套用（有上限） | `batch` 預設 `unattended`                       |
+| `--approve-masks <ids\|all>`             | 核准擱置中的主觀遮罩                         | 只用於互動模式                                  |
+| `--allow-mask-replace`                   | 無法讀回既有遮罩時仍允許寫入                 | 只寫 Workflow Copy；`unattended` 隱含           |
+| `--only-picked`／`--min-rating 0-5`      | `batch` 只修標為留用或達到星等的照片         | 標為排除的照片一律跳過                          |
+| `--limit <N>`                            | `batch` 只處理前 N 張                        | 第一次實測建議先用小數量                        |
+| `--no-recipe`／`--no-version-names`      | 關閉尼康配方預設或副本 v1／v2 命名           | 預設都開啟                                      |
 
-## Editing and shoot commands
+## 編修與整場指令
 
-Run the deterministic closed loop against fixtures or a non-critical test pair:
+使用 fixtures 或非關鍵測試配對執行 deterministic closed loop：
 
 ```powershell
 node dist\src\cli.js edit-one --raw <RAW> --preview <JPEG> --backend mock --provider mock --apply --evaluator mock --max-iterations 3
 ```
 
-`--evaluator openai --allow-cloud-preview` replaces the mock evaluator with the
-opt-in structured visual evaluator. The same consent flag is required when an
-OpenAI evaluator is selected on `resume`. Only a fresh sanitized session JPEG is
-eligible for transfer; no OpenAI request is made by the default or mock paths.
+使用 `--evaluator openai --allow-cloud-preview` 可將 mock evaluator 換成需明確
+選用、回傳結構化結果的視覺 evaluator；在 `resume` 選用 OpenAI evaluator 時也
+必須提供相同同意旗標。只有新建立、已清理的 session JPEG 可傳送；預設與 mock
+路徑都不會呼叫 OpenAI。
 
-Create a conservative, read-only shoot report and resume the same durable job set:
+建立保守、唯讀的整場報告，並從同一組 durable jobs 繼續：
 
 ```powershell
 node dist\src\cli.js shoot --root <SHOOT_DIR> --session-root .photo-agent\shoots --analysis-file <REVIEW_JSON>
@@ -254,23 +244,20 @@ node dist\src\cli.js shoot --resume <SESSION_DIR> --analysis-file <REVIEW_JSON>
 node dist\src\cli.js shoot --root <SHOOT_DIR> --session-root .photo-agent\shoots --analyzer openai --allow-cloud-preview
 ```
 
-The optional review file contains schema-validated user/Codex culling and
-lighting decisions and is mutually exclusive with `--analyzer openai`. Without
-either opt-in source, every image remains `review`. The OpenAI analyzer uses one
-structured request per preview asset and only a sanitized session copy. The
-shoot command does not write ratings, labels, edits, or source files. See the [v0.2 record](docs/implementation/v0.2.md)
-and [v0.3 record](docs/implementation/v0.3.md).
+選填的 review file 保存通過 schema 驗證、由使用者或 Codex 提供的選片與光線
+判斷，且不能與 `--analyzer openai` 同時使用。兩者都未明確選用時，所有照片
+都保持 `review`。OpenAI analyzer 每個有預覽的 asset 只送出一次結構化請求，
+而且只使用清理過的 session 副本。shoot 指令不會寫入星等、色標、調色或來源
+檔。詳見 [v0.2 實作紀錄](docs/implementation/v0.2.md)與
+[v0.3 實作紀錄](docs/implementation/v0.3.md)。
 
-For the v0.1 clean-clone and live-evidence boundary, see [the T09 evidence pack](docs/acceptance/t09-clean-clone-and-live-evidence.md).
+T09 clean-clone 與 live evidence 的驗收邊界，請見 [T09 evidence pack](docs/acceptance/t09-clean-clone-and-live-evidence.md)。
 
-## Codex-local run (default)
+## Codex 本機流程（預設）
 
-The default provider does not call a visual-model API. It creates a local
-handoff for the current Codex session. Codex can inspect the sanitized preview,
-follow the `raw-photo-lightroom-preset` skill, optionally check a real
-Lightroom/Camera Raw RAW render, and write a schema-validated intent file.
+預設 provider 不會呼叫視覺模型 API，也不會啟動另一個 Codex 程序。它會在本機建立交接資料，讓目前的 Codex 工作階段讀取已清理的預覽圖，依照 `raw-photo-lightroom-preset` skill 檢查 RAW/Lightroom 流程，並寫出通過 schema 驗證的意圖檔案。
 
-Start the handoff with an explicitly paired RAW/JPEG:
+使用明確配對的 RAW/JPEG 啟動交接：
 
 ```powershell
 node dist/src/cli.js edit-one `
@@ -280,9 +267,7 @@ node dist/src/cli.js edit-one `
   --provider codex
 ```
 
-Read the emitted `codex-analysis-request.md`, inspect the referenced local
-image in the active Codex session, and write `codex-intent.json` beside it.
-Then resume the validated plan:
+讀取產生的 `codex-analysis-request.md`，在目前的 Codex 工作階段檢查其中指定的本機圖片，然後在同一個 session 目錄寫入 `codex-intent.json`。接著執行驗證過的計畫：
 
 ```powershell
 node dist/src/cli.js resume `
@@ -292,39 +277,42 @@ node dist/src/cli.js resume `
   --apply
 ```
 
-Use `--backend lightroom` only with a confirmed local MCP connection and a
-non-critical test photo. The handoff never uploads the RAW or EXIF/GPS data.
+只有在確認本機 MCP 連線、且使用非關鍵測試照片時，才使用 `--backend lightroom`。交接流程不會上傳 RAW 或 EXIF/GPS 資料。
 
-## Local masks and overnight batches
+## 局部遮罩與過夜批次
 
-photo-agent can add up to three radial or linear local masks per photo. The
-model only describes intent; the deterministic translator writes Lightroom
-`MaskGroupBasedCorrections`, merges with existing masks on the Workflow Copy,
-caps strength, and degrades to global adjustments (with a recorded reason)
-when the backend cannot draw or read masks. `restore-masks` rolls masks back.
+photo-agent 每張照片最多可以加三個放射狀或線性漸層的局部遮罩。模型只描述意圖，
+由確定性 translator 寫成 Lightroom 的 `MaskGroupBasedCorrections`：寫入前先和
+Workflow Copy 上既有的遮罩合併、限制強度；後端畫不了或讀不回遮罩時，降級為全域
+調整並記錄原因。`restore-masks` 可以把遮罩還原。
 
-`batch --root <DIR>` runs a whole folder overnight. By default Claude Code or
-Codex is the visual judge: it reads `worklist.md`, looks at each preview or
-render, writes the requested JSON, and runs `batch --resume` until nothing
-waits; `report.md` is the morning report. Requires lightroom-mcp PR #15 and the
-stacked mask-readback PR. See [docs/masks-and-overnight.md](docs/masks-and-overnight.md)
-and the full Traditional Chinese guide
-[docs/masks-and-overnight.zh-TW.md](docs/masks-and-overnight.zh-TW.md).
+`batch --root <DIR>` 可以過夜修整個資料夾。預設由 Claude Code 或 Codex 擔任視覺
+判斷：讀 `worklist.md`、看每張預覽或渲染、寫出要求的 JSON，再執行
+`batch --resume`，直到沒有待辦；`report.md` 就是晨間報告。
 
-## Mock run
+`batch` 也會處理整場前置工作：RAW 與相機 JPG 不在同一個資料夾也能配對，Lightroom
+匯出的 JPG 不會被當成修圖前參考；可以只修留用或高星等的照片；副本建立後改名成
+v1、v2；尼康 NEF 會先套用相符的配方描述檔，讓起點接近相機 JPG。
 
-The mock path is safe for tests and does not contact OpenAI or Lightroom. Use
-any explicitly paired RAW/JPEG files you are allowed to process:
+遮罩與副本改名需要安裝 lightroom-mcp main 版本的外掛（遮罩寫入、讀回與
+`rename_virtual_copy` 已在 2026-11-26～27 合併，見
+[lightroom-mcp#15](https://github.com/John-owo/lightroom-mcp/pull/15)、
+[#16](https://github.com/John-owo/lightroom-mcp/pull/16)、
+[#17](https://github.com/John-owo/lightroom-mcp/pull/17)）；舊版後端會自動降級為
+全域調整並保留原本的副本名稱。完整說明見
+[docs/masks-and-overnight.zh-TW.md](docs/masks-and-overnight.zh-TW.md)。
+
+## Mock 流程
+
+Mock 路徑供測試使用，不會連線 OpenAI 或 Lightroom。請只處理你有權使用、且明確配對的 RAW/JPEG：
 
 ```powershell
 node dist/src/cli.js edit-one --raw 'C:\path\photo.NEF' --preview 'C:\path\photo.JPG' --backend mock --provider mock
 ```
 
-## Optional API provider/backend run
+## 選擇性 API provider/backend
 
-OpenAI remains available only when explicitly selected. Use a non-critical photo
-already imported into Lightroom. The preview is sanitized locally; the RAW is
-never uploaded. Explicitly opt in to cloud preview transfer and mutation:
+OpenAI provider 只有在明確指定 `--provider openai` 時才會啟用。請使用已匯入 Lightroom 的非關鍵照片。預覽圖會先在本機清理，RAW 永遠不會上傳；若要傳送雲端預覽與執行變更，必須明確加上對應旗標：
 
 ```powershell
 $env:OPENAI_API_KEY = '...'
@@ -337,15 +325,12 @@ node dist/src/cli.js edit-one `
   --apply
 ```
 
-Set `PHOTO_AGENT_LIGHTROOM_MCP_ENTRY` when the MCP entry is not at the local
-default. The command writes all generated state and renders under the session
-root; it never writes to the delivery folder or source photo.
+若 MCP entry 不在預設位置，請設定 `PHOTO_AGENT_LIGHTROOM_MCP_ENTRY`。所有產生的狀態與 render 都會寫在 session 根目錄；程式不會寫入交付資料夾或來源照片。
 
-## Recover an interrupted session
+## 恢復中斷的 session
 
-If the process stops during a backend operation, reconcile the session before
-running anything again. Recovery reads the current backend state and moves the
-session to `REVIEW_REQUIRED`; it never retries a mutation automatically:
+如果程式在 backend 操作期間中斷，請先 reconcile session，再重新執行任何操作。
+`recover` 只會讀回目前 backend 狀態並將 session 移到 `REVIEW_REQUIRED`，不會自動重試 mutation：
 
 ```powershell
 node dist/src/cli.js recover `
@@ -353,26 +338,20 @@ node dist/src/cli.js recover `
   --backend lightroom
 ```
 
-If Copy creation may have succeeded but no persistent Copy identity was
-returned, recovery first reads the recorded Master, then calls the backend's
-explicitly read-only `reconcile_workflow_copy` query with the same stable
-operation ID and verifies that exactly one persistent Copy identity is returned.
-If that read-only capability is unavailable or its evidence is insufficient,
-recovery stops at `REVIEW_REQUIRED`; it never calls `create_virtual_copy` again.
-When a Copy identity is already recorded, recovery reads that exact catalog ID
-and verifies its UUID and Master relationship. Develop mutations and
-Checkpoints are never retried. Each run writes a separate JSON report under
-`recovery/`, leaving the original Copy, operation, Checkpoint, read-back, and
-error artifacts intact. The report parses each iteration's operation intent,
-Checkpoint, and saved read-back, then compares the last completed read-back to
-the actual Copy state; missing evidence is `insufficient` and mismatches are
-`contradictory`.
+若 Copy 可能已建立、但回應中斷前尚未持久化 Copy 身分，recovery 會保留相同的
+operation intent，先讀回記錄的 Master，再以相同 operation ID 呼叫明確標示為唯讀的
+`reconcile_workflow_copy` 查詢，並驗證只得到同一份 persistent Copy。若 backend 沒有
+這項唯讀能力，或讀回證據不足，就停在 `REVIEW_REQUIRED`，不會再呼叫
+`create_virtual_copy`。若已有記錄，則只讀該 catalog ID，核對 Copy UUID 與 Master 關係。Develop mutation 與 Checkpoint
+不會重送。每次執行會在 `recovery/` 新增獨立 JSON report，不覆寫原本的 Copy、
+operation、Checkpoint、read-back 或錯誤證據。report 會解析每輪 operation intent、
+Checkpoint 與已保存的 read-back，再把最後完成狀態和實際 Copy 比對；缺少證據標為
+`insufficient`，互相衝突則標為 `contradictory`。
 
 ## XMP fallback
 
-For the supported global develop settings, export a new XMP sidecar from a
-validated intent and an explicit current-settings snapshot. Existing files are
-never overwritten:
+對支援的全域調色參數，可以用已驗證的 intent 與目前設定快照輸出新的 XMP sidecar。
+既有檔案不會被覆寫：
 
 ```powershell
 node dist/src/cli.js export-xmp `
@@ -382,13 +361,17 @@ node dist/src/cli.js export-xmp `
   --output .photo-agent\exports\photo.xmp
 ```
 
-## References
+## 參考連結
 
-- [AGENTS.md](AGENTS.md) — repository safety and development rules.
-- [ROADMAP.md](ROADMAP.md) — project goals and milestones.
-- [v0.1 implementation record](docs/implementation/v0.1.md).
-- [v0.1–v0.3 direction](docs/implementation/v0.1-v0.3-direction.zh-TW.md).
-- [Codex handoff contract](docs/codex-provider.md).
-- [Examples](examples/README.md) — reproducible fixture commands.
-- [MIT License](LICENSE).
-- [NOTICE.md](NOTICE.md) — `lightroom-mcp-john` third-party provenance.
+- [AGENTS.md](AGENTS.md) — repository 安全與開發規範。
+- [ROADMAP.md](ROADMAP.md) — 專案目標與里程碑。
+- [v0.1 實作紀錄](docs/implementation/v0.1.md)。
+- [v0.1–v0.3 後續方向](docs/implementation/v0.1-v0.3-direction.zh-TW.md)。
+- [Codex 交接契約](docs/codex-provider.zh-TW.md)。
+- [局部遮罩與過夜批次](docs/masks-and-overnight.zh-TW.md)。
+- [合成範例與常見問題（英文）](docs/first-run.md)。
+- [CHANGELOG.md](CHANGELOG.md) — 版本變更。
+- [Examples](examples/README.md) — 可重現的 fixture 指令。
+- [MIT License](LICENSE)。
+- [NOTICE.md](NOTICE.md) — `lightroom-mcp-john` 第三方 provenance 說明。
+- 英文版：[README.en.md](README.en.md)。
